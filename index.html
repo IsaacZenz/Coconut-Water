@@ -35,8 +35,12 @@
     </header>
     <div class="tabs apptabs" role="group" aria-label="Show">
       <button class="chip" type="button" data-tab="mine" aria-pressed="true">My ratings</button>
+      <button class="chip" type="button" data-tab="feed" id="tabFeed" aria-pressed="false">Feed<span class="badge" id="feedBadge" aria-hidden="true" hidden></span></button>
       <button class="chip" type="button" data-tab="friends" id="tabFriends" aria-pressed="false">Friends<span class="badge" id="reqBadge" aria-hidden="true" hidden></span></button>
     </div>
+
+    <!-- Feed: recent ratings from you and your friends, updates live (filled in by app.js) -->
+    <section id="feedView" class="fview" hidden></section>
 
     <!-- Friends list, requests, add a friend (filled in by app.js) -->
     <section id="friendsView" class="fview" hidden></section>
