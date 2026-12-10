@@ -8,12 +8,13 @@ Live site: https://ratemycoconutwater.com
 
 ## 1. What the app does
 
-A phone-first web app for photographing, naming, categorizing, rating (1–10) and reviewing coconut water and anything else.
+A phone-first web app for photographing, naming, categorizing, rating (1–10, or as precise as 5.79) and reviewing coconut water and anything else.
 
 - Each person creates an account with **email + password**. Your ratings are private to you **and the friends you've accepted** — nobody else. There are no public profiles, no search of other users, no likes or comments — by design.
 - **Friends tab:** pick a unique username (3–20 characters: a–z, 0–9, _), send a request by typing a friend's exact username, accept or decline requests you receive, cancel requests you sent, and remove friends. A pink badge on the tab shows new requests. Tap a friend to see their ratings — read-only, with the same search, category chips and sort. If someone sends you a request while you've already sent them one, you become friends straight away.
 - **Feed tab:** the 50 most recent ratings from you and your accepted friends, newest first, each labelled "You" or "@username" with a "5m ago" time. It **updates live** (Supabase Realtime): when you or a friend rates something, it appears at the top with a brief yellow glow, and a green "Live" marker shows the connection is on. While you're on another tab, a pink badge on Feed counts friends' new ratings. Tap a rating to open it; your own can be edited or deleted from there, friends' are read-only. Removing a friend drops their ratings from your feed.
 - A rating has: photo (optional), product name, category, score 1–10, notes (optional), date.
+- **Be Unnecessarily Specific:** a checkbox under the 1–10 buttons. Ticking it pops up a dial you spin (or nudge with − / +) to add .01–.99 to the number you tapped, e.g. 5 + .79 = **5.79**. Scores show decimals only when they have them. 10 is the top, so the dial is greyed out on 10. Unticking it saves a whole number again.
 - Home screen: search by name, filter by category chips, sort (newest, highest, lowest, A–Z).
 - Tap a rating to see it full size, edit it, or delete it (with a confirm step).
 - Account screen (person icon, top right): shows the signed-in email, sends a password-reset email, logs out.
@@ -22,8 +23,8 @@ A phone-first web app for photographing, naming, categorizing, rating (1–10) a
 ### Design decisions (keep unless deliberately changing)
 
 - **Look:** night-sky pixel style — navy checkerboard background, glowing double-edged blue frames, yellow pixel stars, pixel clouds at the bottom, rounded *Nunito* font. Selected chips/buttons are yellow; Save is pink; the add button is violet.
-- **Score colors:** 8–10 teal, 5–7 yellow, 1–4 pink.
-- **Score words:** 1 Avoid, 2 Poor, 3 Weak, 4 Meh, 5 Okay, 6 Decent, 7 Good, 8 Great, 9 Excellent, 10 Perfect.
+- **Score colors:** 8–10 teal, 5–7 yellow, 1–4 pink (by the whole number, so 7.99 is yellow).
+- **Score words** (by the whole number, so 5.79 is Okay): 1 Avoid, 2 Poor, 3 Weak, 4 Meh, 5 Okay, 6 Decent, 7 Good, 8 Great, 9 Excellent, 10 Perfect.
 - **Default categories** for new accounts: Coconut Water (first, and the default pick), Food, Drinks, Gear, Home, Other. People can add their own with “+ New”.
 - Photos are shrunk on the phone before upload (longest side 1100 px, JPEG) to save storage and data.
 
@@ -55,9 +56,10 @@ Three free services, no server of our own:
 | `supabase/setup.sql` | The database setup that was run once in Supabase | Reference; re-run only if rebuilding |
 | `supabase/002-friends.sql` | Friends: usernames, friend requests, friends-can-read rules | Reference; run after `setup.sql` if rebuilding |
 | `supabase/003-feed.sql` | Turns on Realtime for `ratings` and `friendships` (live Feed) | Reference; run after `002-friends.sql` if rebuilding |
+| `supabase/004-decimal-scores.sql` | Lets scores have two decimals (5.79) | Reference; run after `003-feed.sql` if rebuilding |
 | `PROJECT.md` | This guide | Update with every change |
 
-Useful places in `app.js`: `DEFAULT_CATS` (default categories), `LABELS` (score words), `shrink()` (photo size), `renderAuth()` (login screen), `openForm()` (add/edit form), `render()` (tabs + badge, then picks the screen), `renderList()` (your list or a friend's), `renderFriends()` (Friends screen), `loadSocial()` (username + friend list), `loadFriend()` (a friend's ratings), `sendRequest()` (the messages shown after Send), `loadFeed()` / `renderFeed()` (Feed tab; `FEED_MAX` sets how many), `startLive()` / `onRatingChange()` / `onFriendshipChange()` (live updates).
+Useful places in `app.js`: `DEFAULT_CATS` (default categories), `LABELS` (score words), `shrink()` (photo size), `renderAuth()` (login screen), `openForm()` (add/edit form), `paintRate()` / `dialHTML()` / `initDial()` (1–10 buttons and the Be Unnecessarily Specific dial; `draftScore()` combines them), `render()` (tabs + badge, then picks the screen), `renderList()` (your list or a friend's), `renderFriends()` (Friends screen), `loadSocial()` (username + friend list), `loadFriend()` (a friend's ratings), `sendRequest()` (the messages shown after Send), `loadFeed()` / `renderFeed()` (Feed tab; `FEED_MAX` sets how many), `startLive()` / `onRatingChange()` / `onFriendshipChange()` (live updates).
 
 The feed query is the one place that deliberately has **no** user filter: the read rules already limit it to your ratings plus friends'.
 
@@ -73,7 +75,7 @@ The feed query is the one place that deliberately has **no** user filter: the re
 
 ### Data
 
-- `ratings` table — one row per rating: `id`, `user_id`, `name`, `category`, `score` (1–10), `notes`, `photo_path`, `created_at`, `updated_at`.
+- `ratings` table — one row per rating: `id`, `user_id`, `name`, `category`, `score` (1.00–10.00, two decimals; `numeric(4,2)`), `notes`, `photo_path`, `created_at`, `updated_at`.
 - `categories` table — each person’s category list: `user_id`, `name`, `sort`. Defaults are added the first time a person logs in, so changing `DEFAULT_CATS` only affects new accounts.
 - `photos` storage bucket — **private**, JPEG only, 5 MB max. Each photo is stored at `<user_id>/<rating_id>.jpg`. The app shows photos through temporary links that last 24 hours and are renewed on each load.
 - `profiles` table — `id` (the user), `username` (unique, lowercase). Each person can read and change only their own. Nobody can browse or search other profiles.
@@ -158,3 +160,4 @@ Share this repo’s link (or a zip of it) and say something like:
 | 2026-10 | First release: accounts (Supabase), ratings with photos, categories, search, night-sky pixel design, PWA install, custom domain. |
 | 2026-10 | Friends: usernames, Friends tab with requests (send / accept / decline / cancel / remove) and badge, read-only view of a friend's ratings. New `supabase/002-friends.sql`; `setup.sql` moved into `supabase/`; own ratings now filtered by user; “Confirm email” back on. Cache `rmcw-v2`. |
 | 2026-12 | Feed tab: latest 50 ratings from you + friends, updating live via Supabase Realtime, with a new-ratings badge. Friend-request badge also updates live. New `supabase/003-feed.sql`; `002-friends.sql` moved into `supabase/`. Cache `rmcw-v3`. |
+| 2026-12 | Be Unnecessarily Specific: checkbox + spinnable dial for scores like 5.79. New `supabase/004-decimal-scores.sql` (score is now `numeric(4,2)`). Cache `rmcw-v4`. |
