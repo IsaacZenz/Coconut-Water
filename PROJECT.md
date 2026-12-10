@@ -12,6 +12,7 @@ A phone-first web app for photographing, naming, categorizing, rating (1–10) a
 
 - Each person creates an account with **email + password**. Your ratings are private to you **and the friends you've accepted** — nobody else. There are no public profiles, no search of other users, no likes or comments — by design.
 - **Friends tab:** pick a unique username (3–20 characters: a–z, 0–9, _), send a request by typing a friend's exact username, accept or decline requests you receive, cancel requests you sent, and remove friends. A pink badge on the tab shows new requests. Tap a friend to see their ratings — read-only, with the same search, category chips and sort. If someone sends you a request while you've already sent them one, you become friends straight away.
+- **Feed tab:** the 50 most recent ratings from you and your accepted friends, newest first, each labelled "You" or "@username" with a "5m ago" time. It **updates live** (Supabase Realtime): when you or a friend rates something, it appears at the top with a brief yellow glow, and a green "Live" marker shows the connection is on. While you're on another tab, a pink badge on Feed counts friends' new ratings. Tap a rating to open it; your own can be edited or deleted from there, friends' are read-only. Removing a friend drops their ratings from your feed.
 - A rating has: photo (optional), product name, category, score 1–10, notes (optional), date.
 - Home screen: search by name, filter by category chips, sort (newest, highest, lowest, A–Z).
 - Tap a rating to see it full size, edit it, or delete it (with a confirm step).
@@ -53,9 +54,12 @@ Three free services, no server of our own:
 | `CNAME` | Created by GitHub; holds the custom domain | **Never delete** |
 | `supabase/setup.sql` | The database setup that was run once in Supabase | Reference; re-run only if rebuilding |
 | `supabase/002-friends.sql` | Friends: usernames, friend requests, friends-can-read rules | Reference; run after `setup.sql` if rebuilding |
+| `supabase/003-feed.sql` | Turns on Realtime for `ratings` and `friendships` (live Feed) | Reference; run after `002-friends.sql` if rebuilding |
 | `PROJECT.md` | This guide | Update with every change |
 
-Useful places in `app.js`: `DEFAULT_CATS` (default categories), `LABELS` (score words), `shrink()` (photo size), `renderAuth()` (login screen), `openForm()` (add/edit form), `render()` (tabs + badge, then picks the screen), `renderList()` (your list or a friend's), `renderFriends()` (Friends screen), `loadSocial()` (username + friend list), `loadFriend()` (a friend's ratings), `sendRequest()` (the messages shown after Send).
+Useful places in `app.js`: `DEFAULT_CATS` (default categories), `LABELS` (score words), `shrink()` (photo size), `renderAuth()` (login screen), `openForm()` (add/edit form), `render()` (tabs + badge, then picks the screen), `renderList()` (your list or a friend's), `renderFriends()` (Friends screen), `loadSocial()` (username + friend list), `loadFriend()` (a friend's ratings), `sendRequest()` (the messages shown after Send), `loadFeed()` / `renderFeed()` (Feed tab; `FEED_MAX` sets how many), `startLive()` / `onRatingChange()` / `onFriendshipChange()` (live updates).
+
+The feed query is the one place that deliberately has **no** user filter: the read rules already limit it to your ratings plus friends'.
 
 **Important:** your own list is loaded with `.eq('user_id', uid)`. Because friends' ratings are now readable, any new query for "my" ratings must filter by user the same way, or friends' ratings will mix into yours.
 
@@ -79,6 +83,15 @@ Useful places in `app.js`: `DEFAULT_CATS` (default categories), `LABELS` (score 
   - `remove_friendship(id)` — either person; used for Cancel and Remove
   - `my_friendships()` — your list with the other person's username; `friend_ids()` — used by the read rules
 - Row Level Security on everything. You can **change** only your own rows and photos. You can **read** your own plus those of accepted friends (`ratings: friends read`, `photos: friends read`). Logged-out visitors can’t read anything. Removing a friend cuts off their access straight away; friends' photo links last only 1 hour (yours last 24).
+
+### Live updates (Realtime)
+
+- `ratings` and `friendships` are in the `supabase_realtime` publication (`003-feed.sql`). The app opens one channel per login and uses each change only as a signal to re-query the database (batched, 0.4 s), so what you see is always decided by the read rules. Realtime also applies those rules before announcing a new or edited row.
+- Deletes can't be checked against rules, so Supabase sends just the deleted row's id to every listener. The app ignores ids it isn't showing.
+- The same channel keeps the friend-request badge and an open friend's list up to date, and picks up ratings you make on another device.
+- The publication also carries tables from another project (`wgl.*`). Only ever **add** tables to it; never use `alter publication … set table`.
+- If a phone sleeps and misses updates, the feed re-loads when the app comes back after a minute or more.
+- Free plan: 200 simultaneous Realtime connections, 2 million messages a month. Check Supabase's pricing page for current numbers.
 
 ### Dashboard settings in use
 
@@ -125,6 +138,7 @@ Log in → add a rating with a photo → search for it → edit it → delete it
 - Can't hide individual ratings from friends; friends see everything, notes and photos included.
 - No export/backup of ratings from inside the app.
 - Ratings need a connection to add, edit or load; only the app shell works offline.
+- The feed shows only the latest 50 ratings (no "load more" yet) and is ordered by when a rating was first made, so edits don't bump it up.
 - Ideas: export to CSV, stats page (averages by category), brand/price/flavor fields, sorting by category, multiple photos per rating.
 
 ---
@@ -143,3 +157,4 @@ Share this repo’s link (or a zip of it) and say something like:
 |---|---|
 | 2026-10 | First release: accounts (Supabase), ratings with photos, categories, search, night-sky pixel design, PWA install, custom domain. |
 | 2026-10 | Friends: usernames, Friends tab with requests (send / accept / decline / cancel / remove) and badge, read-only view of a friend's ratings. New `supabase/002-friends.sql`; `setup.sql` moved into `supabase/`; own ratings now filtered by user; “Confirm email” back on. Cache `rmcw-v2`. |
+| 2026-12 | Feed tab: latest 50 ratings from you + friends, updating live via Supabase Realtime, with a new-ratings badge. Friend-request badge also updates live. New `supabase/003-feed.sql`; `002-friends.sql` moved into `supabase/`. Cache `rmcw-v3`. |

@@ -46,11 +46,15 @@ let draft = null, openId = null, lastCat = null, saving = false;
 let loadState = 'loading'; // loading | ready | error
 let authMode = 'in', authEmail = '', authBusy = false, lastLoad = 0, myErr = '';
 // friends
-let tab = 'mine';      // mine | friends
+let tab = 'mine';      // mine | feed | friends
 let viewing = null;    // a friend's ratings being viewed: { id, username, items, state, err, lastLoad }
 const freshFr = () => ({ list: [], username: null, state: 'idle', err: '', lastLoad: 0 }); // state: idle | loading | ready | error
 let fr = freshFr(), frBusy = false, frNote = null, frInput = '', unameInput = '', rmAsk = null;
-const cur = () => viewing ? viewing.items : items;
+// feed: recent ratings from you + friends, kept fresh by Supabase Realtime
+const FEED_MAX = 50;
+const freshFeed = () => ({ list: [], state: 'idle', err: '', lastLoad: 0, signedAt: 0, fresh: new Set() });
+let feed = freshFeed(), feedNew = 0, live = null, liveOn = false, socialAsked = 0;
+const cur = () => viewing ? viewing.items : tab === 'feed' ? feed.list : items;
 
 /* ---------- helpers ---------- */
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 3200) }
@@ -62,6 +66,12 @@ function friendly(e) {
 }
 const tier = n => n <= 4 ? 't-lo' : n <= 7 ? 't-mid' : 't-hi';
 const fmt = ts => new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: new Date(ts).getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+function ago(ts) {
+  const m = Math.floor((Date.now() - ts) / 60000);
+  if (m < 1) return 'just now'; if (m < 60) return m + 'm ago';
+  const h = Math.floor(m / 60); if (h < 24) return h + 'h ago';
+  const d = Math.floor(h / 24); return d < 7 ? d + 'd ago' : fmt(ts);
+}
 const newId = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16) }));
 function hl(name, needle) {
   if (!needle) return esc(name); const l = name.toLowerCase(); if (l.length !== name.length) return esc(name);
@@ -79,7 +89,7 @@ function shrink(file, max = 1100) {
     im.onerror = () => { URL.revokeObjectURL(u); rej(new Error('load')) }; im.src = u;
   });
 }
-const fromRow = r => ({ id: r.id, name: r.name, cat: r.category, score: r.score, notes: r.notes || '', photoPath: r.photo_path || null, photoUrl: null, created: Date.parse(r.created_at), updated: Date.parse(r.updated_at) });
+const fromRow = r => ({ id: r.id, uid: r.user_id, name: r.name, cat: r.category, score: r.score, notes: r.notes || '', photoPath: r.photo_path || null, photoUrl: null, created: Date.parse(r.created_at), updated: Date.parse(r.updated_at) });
 
 /* ---------- local cache (instant first paint, read-only offline) ---------- */
 const ckey = () => 'ra-cache-v1-' + currentUid;
@@ -213,12 +223,93 @@ async function loadFriend() {
   }
   render();
 }
+
+/* ---------- feed: data ---------- */
+async function loadFeed() {
+  if (!sb || !currentUid) return;
+  const uid = currentUid;
+  if (!feed.list.length) { feed.state = 'loading'; if (tab === 'feed') render() }
+  try {
+    // No user filter on purpose: the read rules return exactly your ratings + accepted friends'.
+    const r = await sb.from('ratings').select('*').order('created_at', { ascending: false }).limit(FEED_MAX);
+    if (r.error) throw r.error;
+    if (uid !== currentUid) return;
+    const list = r.data.map(fromRow);
+    // Reuse photo links we already have so pictures don't reload every time the feed updates.
+    const reuse = Date.now() - feed.signedAt < 30 * 60000;
+    if (reuse) { const old = new Map(feed.list.filter(i => i.photoUrl).map(i => [i.photoPath, i.photoUrl])); list.forEach(i => { if (i.photoPath) i.photoUrl = old.get(i.photoPath) || null }) }
+    await signPhotos(list.filter(i => i.photoPath && !i.photoUrl), 3600);
+    if (uid !== currentUid) return;
+    if (!reuse) feed.signedAt = Date.now();
+    const before = new Set(feed.list.map(i => i.id));
+    if (feed.state === 'ready' && before.size) feed.fresh = new Set(list.filter(i => !before.has(i.id)).map(i => i.id));
+    feed.list = list; feed.state = 'ready'; feed.err = ''; feed.lastLoad = Date.now();
+  } catch (e) {
+    if (uid !== currentUid) return;
+    if (feed.list.length) { if (tab === 'feed') toast(friendly(e)) } else { feed.state = 'error'; feed.err = friendly(e) }
+  }
+  render();
+}
+function feedPut(it) { // reflect your own save right away, without waiting for Realtime
+  if (feed.state !== 'ready') return;
+  feed.list = [it, ...feed.list.filter(x => x.id !== it.id)].sort((a, b) => b.created - a.created).slice(0, FEED_MAX);
+}
+function whoName(uid) {
+  if (uid === currentUid) return 'You';
+  const f = fr.list.find(x => x.friend_id === uid);
+  if (f) return '@' + f.username;
+  // A new friend we don't know the name of yet: refresh the friend list (at most every 10s).
+  if (fr.state === 'ready' && Date.now() - socialAsked > 10000) { socialAsked = Date.now(); setTimeout(loadSocial, 0) }
+  return 'A friend';
+}
+
+/* ---------- live updates (Supabase Realtime) ---------- */
+// Realtime tells us *that* something changed; we then re-ask the database, so the
+// read rules decide what we see. Bursts of changes are batched into one refresh.
+const jobs = new Set(); let jobT = null;
+function soon(fn) { jobs.add(fn); clearTimeout(jobT); jobT = setTimeout(() => { const l = [...jobs]; jobs.clear(); if (currentUid) l.forEach(f => f()) }, 400) }
+function startLive() {
+  stopLive(); if (!sb || !currentUid) return;
+  live = sb.channel('live:' + currentUid)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'ratings' }, onRatingChange)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'friendships' }, onFriendshipChange)
+    .subscribe(status => { const on = status === 'SUBSCRIBED'; if (on !== liveOn) { liveOn = on; if (tab === 'feed') render() } });
+}
+function stopLive() {
+  if (live && sb) sb.removeChannel(live);
+  live = null; liveOn = false; clearTimeout(jobT); jobs.clear();
+}
+function onRatingChange(p) {
+  if (p.eventType === 'DELETE') {
+    // Deletes arrive with only the id (and go to everyone), so act only on ids we're showing.
+    const id = p.old && p.old.id; if (!id) return;
+    if (feed.list.some(i => i.id === id)) soon(loadFeed);
+    if (items.some(i => i.id === id)) soon(loadData);
+    if (viewing && viewing.items.some(i => i.id === id)) soon(loadFriend);
+    return;
+  }
+  const row = p.new; if (!row || !row.user_id) return;
+  const same = list => { const x = list.find(i => i.id === row.id); return x && x.updated === Date.parse(row.updated_at) };
+  if (feed.state !== 'idle' && !same(feed.list)) soon(loadFeed);
+  if (row.user_id === currentUid) { if (!same(items)) soon(loadData) } // e.g. rated on your other phone
+  else {
+    if (viewing && viewing.id === row.user_id) soon(loadFriend);
+    if (p.eventType === 'INSERT' && tab !== 'feed') { feedNew++; render() }
+  }
+}
+function onFriendshipChange(p) {
+  if (p.eventType === 'DELETE' && !fr.list.some(f => f.id === (p.old && p.old.id))) return;
+  soon(loadSocial); // live friend-request badge
+  if (feed.state !== 'idle') soon(loadFeed); // new friend's ratings appear, removed friend's disappear
+}
+
 function switchTab(n) {
   if (n === tab && !viewing) return;
   tab = n; viewing = null; rmAsk = null; frNote = null;
   filter = 'All'; q = ''; $('#q').value = ''; window.scrollTo(0, 0);
   render();
   if (n === 'friends') loadSocial();
+  if (n === 'feed') { feedNew = 0; render(); if (feed.state !== 'ready' || Date.now() - feed.lastLoad > 60000) loadFeed() }
 }
 
 /* ---------- list ---------- */
@@ -236,11 +327,15 @@ function render() {
   document.querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tab === tab)));
   const bd = $('#reqBadge'); bd.textContent = pending; bd.hidden = !pending;
   $('#tabFriends').setAttribute('aria-label', pending ? `Friends, ${pending} new request${pending > 1 ? 's' : ''}` : 'Friends');
-  const showFriends = tab === 'friends' && !viewing;
+  const fb = $('#feedBadge'); fb.textContent = feedNew > 9 ? '9+' : feedNew; fb.hidden = !feedNew;
+  $('#tabFeed').setAttribute('aria-label', feedNew ? `Feed, ${feedNew} new` : 'Feed');
+  const showFriends = tab === 'friends' && !viewing, showFeed = tab === 'feed';
   $('#friendsView').hidden = !showFriends;
-  $('#ratingsView').hidden = showFriends;
-  $('#add').hidden = tab !== 'mine';
+  $('#feedView').hidden = !showFeed;
+  $('#ratingsView').hidden = showFriends || showFeed;
+  $('#add').hidden = tab === 'friends';
   if (showFriends) return renderFriends();
+  if (showFeed) return renderFeed();
   renderList();
 }
 function renderList() {
@@ -273,6 +368,30 @@ function renderList() {
     <span class="thumb">${it.photoUrl ? `<img src="${esc(it.photoUrl)}" alt="" loading="lazy" decoding="async">` : pixel(STAR)}</span>
     <span style="min-width:0"><h3>${hl(it.name, n)}</h3><div class="meta">${esc(it.cat)} · ${fmt(it.created)}</div></span>
     <span class="score ${tier(it.score)}">${it.score}<small>/10</small></span></button></li>`).join('');
+}
+
+/* ---------- feed: screen ---------- */
+function feedCard(it) {
+  const me = it.uid === currentUid;
+  return `<li><button class="card frame${feed.fresh.has(it.id) ? ' fresh' : ''}" type="button" data-open="${esc(it.id)}">
+    <span class="thumb">${it.photoUrl ? `<img src="${esc(it.photoUrl)}" alt="" loading="lazy" decoding="async">` : pixel(STAR)}</span>
+    <span style="min-width:0"><span class="by${me ? ' me' : ''}">${esc(whoName(it.uid))}</span><h3>${esc(it.name)}</h3><div class="meta">${esc(it.cat)} · ${ago(it.created)}</div></span>
+    <span class="score ${tier(it.score)}">${it.score}<small>/10</small></span></button></li>`;
+}
+function renderFeed() {
+  let h;
+  if (feed.state === 'idle' || feed.state === 'loading') h = `<div class="status frame">Loading your feed…</div>`;
+  else if (feed.state === 'error') h = `<div class="status frame"><span>${esc(feed.err)}</span><button class="btn" data-act="feedretry" type="button">Try again</button></div>`;
+  else if (!feed.list.length) h = `<div class="empty frame"><span class="big">${pixel(STAR)}</span><h2>Your feed is empty</h2><p>New ratings from you and your friends show up here as they happen.</p><button class="btn" data-act="gofriends" type="button">Add friends</button></div>`;
+  else {
+    const lonely = fr.state === 'ready' && !fr.list.some(f => f.status === 'accepted');
+    h = `<div class="toolbar"><h2>Recent ratings</h2>${liveOn ? '<span class="live">Live</span>' : ''}</div>`
+      + (lonely ? `<div class="msg">Only your ratings so far. <button class="linkbtn" data-act="gofriends" type="button">Add friends</button> to see theirs here too.</div>` : '')
+      + `<ul class="list">${feed.list.map(feedCard).join('')}</ul>`
+      + (feed.list.length >= FEED_MAX ? `<p class="meta c">Showing the ${FEED_MAX} most recent ratings.</p>` : '');
+    feed.fresh = new Set(); // highlight new arrivals once
+  }
+  $('#feedView').innerHTML = h;
 }
 
 /* ---------- friends: screen ---------- */
@@ -328,14 +447,15 @@ function closeSheet() {
 }
 function openDetail(id) {
   const it = cur().find(i => i.id === id); if (!it) return; openId = id;
-  const v = viewing;
+  const v = viewing, mine = !v && (!it.uid || it.uid === currentUid);
+  const by = v ? '@' + v.username : mine ? '' : whoName(it.uid);
   showSheet(`<div class="sheet-in">
     <div class="sheet-bar frame"><button class="iconbtn" data-act="close" type="button" aria-label="Back">${ic('x')}</button><h2>${esc(it.cat)}</h2><span></span></div>
     ${it.photoUrl ? `<div class="pframe">${corners}<img class="d-photo" src="${esc(it.photoUrl)}" alt="Photo of ${esc(it.name)}"></div>` : ''}
     <div class="d-head frame"><h2>${esc(it.name)}</h2><div class="score ${tier(it.score)}">${it.score}<small>/10</small></div></div>
-    <div class="meta" style="margin:0 4px">${LABELS[it.score]} · ${v ? `rated by @${esc(v.username)}` : 'rated'} ${fmt(it.created)}${it.updated - it.created > 60000 ? ' · edited ' + fmt(it.updated) : ''}</div>
+    <div class="meta" style="margin:0 4px">${LABELS[it.score]} · ${by ? `rated by ${esc(by)}` : 'rated'} ${fmt(it.created)}${it.updated - it.created > 60000 ? ' · edited ' + fmt(it.updated) : ''}</div>
     ${it.notes ? `<div class="notes frame">${esc(it.notes)}</div>` : '<div class="meta" style="margin:0 4px">No review written.</div>'}
-    ${v ? '' : '<div class="actions" id="dActions"><button class="btn violet" data-act="edit" type="button">Edit</button><button class="btn danger" data-act="askdel" type="button">Delete</button></div>'}
+    ${!mine ? '' : '<div class="actions" id="dActions"><button class="btn violet" data-act="edit" type="button">Edit</button><button class="btn danger" data-act="askdel" type="button">Delete</button></div>'}
   </div>`);
 }
 function openAccount() {
@@ -420,6 +540,7 @@ async function save() {
     if (it.photoPath) { try { const s = await sb.storage.from(BUCKET).createSignedUrl(it.photoPath, 86400); it.photoUrl = s.data?.signedUrl || null } catch (_) { } }
     const i = items.findIndex(x => x.id === it.id); if (i >= 0) items[i] = it; else items.push(it);
     if (!cats.includes(it.cat)) cats.push(it.cat);
+    feedPut(it);
     lastCat = it.cat; try { localStorage.setItem('ra-lastcat-' + currentUid, lastCat) } catch (_) { }
     loadState = 'ready'; writeCache();
     const wasNew = d.isNew; saving = false; closeSheet(); render(); toast(wasNew ? 'Saved' : 'Updated');
@@ -428,11 +549,11 @@ async function save() {
   }
 }
 async function remove() {
-  const it = items.find(i => i.id === openId); if (!it) return;
+  const it = items.find(i => i.id === openId) || feed.list.find(i => i.id === openId && i.uid === currentUid); if (!it) return;
   try {
     const r = await sb.from('ratings').delete().eq('id', it.id); if (r.error) throw r.error;
     if (it.photoPath) sb.storage.from(BUCKET).remove([it.photoPath]).catch(() => { });
-    items = items.filter(i => i.id !== it.id); writeCache(); closeSheet(); render(); toast('Deleted');
+    items = items.filter(i => i.id !== it.id); feed.list = feed.list.filter(i => i.id !== it.id); writeCache(); closeSheet(); render(); toast('Deleted');
   } catch (e) { toast(friendly(e)) }
 }
 
@@ -511,13 +632,15 @@ function enterApp(u) {
   if (c) { items = c.items; cats = c.cats?.length ? c.cats : [...DEFAULT_CATS]; loadState = 'ready' } else { items = []; cats = []; loadState = 'loading' }
   filter = 'All'; q = ''; $('#q').value = '';
   tab = 'mine'; viewing = null; fr = freshFr(); frNote = null; frInput = ''; unameInput = ''; rmAsk = null;
-  showShell(); render(); loadData(); loadSocial();
+  feed = freshFeed(); feedNew = 0;
+  showShell(); render(); loadData(); loadSocial(); loadFeed(); startLive();
 }
 function leaveApp() {
   if (currentUid) clearCache(currentUid);
   user = null; currentUid = null; items = []; cats = []; filter = 'All'; q = ''; loadState = 'loading';
   tab = 'mine'; viewing = null; fr = freshFr(); frNote = null; frInput = ''; unameInput = ''; rmAsk = null;
-  $('#friendsView').innerHTML = '';
+  stopLive(); feed = freshFeed(); feedNew = 0;
+  $('#friendsView').innerHTML = ''; $('#feedView').innerHTML = '';
   if (!$('#sheet').hidden) closeSheet();
   $('#list').innerHTML = ''; $('#q').value = '';
 }
@@ -553,12 +676,14 @@ document.addEventListener('click', async e => {
     case 'library': return $('#fLib').click();
     case 'newcat': { $('#newCatRow').hidden = false; return $('#newCat').focus() }
     case 'addcat': return addCat();
-    case 'edit': { const it = items.find(i => i.id === openId); return it && openForm(it) }
+    case 'edit': { const it = items.find(i => i.id === openId) || feed.list.find(i => i.id === openId && i.uid === currentUid); return it && openForm(it) }
     case 'askdel': $('#dActions').innerHTML = '<span class="meta" style="flex-basis:100%">Delete this rating for good?</span><button class="btn" data-act="candel" type="button">Keep it</button><button class="btn danger" data-act="del" type="button">Delete</button>'; return;
     case 'candel': $('#dActions').innerHTML = '<button class="btn violet" data-act="edit" type="button">Edit</button><button class="btn danger" data-act="askdel" type="button">Delete</button>'; return;
     case 'del': return remove();
     case 'frback': return switchTab('friends');
     case 'frretry': return loadSocial();
+    case 'feedretry': return loadFeed();
+    case 'gofriends': return switchTab('friends');
     case 'setuname': return saveUsername(t.dataset.input, t.dataset.msg);
     case 'frsend': return sendRequest();
     case 'fraccept': return frAct('respond_friend_request', { p_id: t.dataset.id, p_accept: true }, 'Friend added');
@@ -580,7 +705,7 @@ document.addEventListener('submit', e => { if (e.target.id === 'authForm') submi
 $('#q').addEventListener('input', e => { q = e.target.value; render() });
 $('#q').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur() });
 $('#sort').addEventListener('change', e => { sort = e.target.value; try { localStorage.setItem('ra-sort', sort) } catch (_) { } render() });
-$('#list').addEventListener('error', e => { if (e.target.tagName === 'IMG') { const it = cur().find(i => i.photoUrl === e.target.getAttribute('src')); if (it) it.photoUrl = null; e.target.outerHTML = pixel(STAR) } }, true);
+document.addEventListener('error', e => { if (e.target.tagName === 'IMG' && e.target.closest('.thumb')) { const it = cur().find(i => i.photoUrl === e.target.getAttribute('src')); if (it) it.photoUrl = null; e.target.outerHTML = pixel(STAR) } }, true);
 document.addEventListener('input', e => { if (e.target.id === 'frName') frInput = e.target.value; else if (e.target.id === 'unameNew') unameInput = e.target.value });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && !$('#sheet').hidden) return closeSheet();
@@ -594,6 +719,8 @@ document.addEventListener('visibilitychange', () => {
   const now = Date.now();
   if (viewing) { if (now - viewing.lastLoad > 60000) loadFriend() } else if (now - lastLoad > 60000) loadData();
   if (now - fr.lastLoad > 60000) loadSocial();
+  if (feed.state !== 'idle' && now - feed.lastLoad > 60000) loadFeed(); // catch anything missed while the phone slept
+  else if (tab === 'feed') render(); // refresh the "5m ago" times
 });
 
 /* ---------- boot ---------- */
