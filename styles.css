@@ -108,6 +108,30 @@ textarea{resize:vertical;line-height:1.5}
 .rate{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
 .rate button{min-height:52px;border-radius:12px;border:2px solid var(--edge);background:var(--panel-deep);color:var(--fg);font:900 20px var(--f)}
 .rate button[aria-checked="true"]{background:var(--star);border-color:#FFEE9A;color:var(--star-ink);box-shadow:0 0 12px rgb(255 216 77/.55)}
+.check{justify-content:flex-start;align-items:center;gap:10px;font:800 15px var(--f);color:var(--muted);cursor:pointer;min-height:44px;margin-top:2px}
+.check input{position:absolute;opacity:0;width:1px;height:1px}
+.check .box{flex:none;width:26px;height:26px;border-radius:7px;border:2px solid var(--edge);background:var(--panel-deep);display:grid;place-items:center}
+.check input:checked+.box{background:var(--star);border-color:#FFEE9A;box-shadow:0 0 10px rgb(255 216 77/.5)}
+.check input:checked+.box::after{content:'';width:7px;height:13px;border:solid var(--star-ink);border-width:0 3px 3px 0;transform:translateY(-2px) rotate(45deg)}
+.check input:checked~span:last-child{color:var(--star)}
+.check input:focus-visible+.box{outline:3px solid var(--star);outline-offset:2px}
+.dial-wrap{display:flex;flex-direction:column;align-items:center;gap:8px;animation:dialIn .25s ease-out}
+.dial-wrap[hidden]{display:none}
+@keyframes dialIn{from{opacity:0;transform:scale(.85)}to{opacity:1;transform:none}}
+.dial{position:relative;width:min(240px,70vw);aspect-ratio:1;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab;border-radius:50%}
+.dial:active{cursor:grabbing}
+.dial svg{width:100%;height:100%;display:block}
+.dial .ring{fill:var(--panel-deep);stroke:var(--edge);stroke-width:3}
+.dial .tk{stroke:var(--edge-hi);stroke-width:1.5;opacity:.6}
+.dial .tk.big{stroke:var(--star);stroke-width:2.5;opacity:1}
+.dial .hand{stroke:var(--star);stroke-width:4;stroke-linecap:round}
+.dial .knob{fill:var(--star);stroke:#FFEE9A;stroke-width:2;filter:drop-shadow(0 0 6px rgb(255 216 77/.8))}
+.dial .hub{fill:var(--panel);stroke:var(--edge-hi);stroke-width:2}
+.dial-val{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;font:900 30px var(--f);color:var(--star);font-variant-numeric:tabular-nums}
+.dial-val b{color:var(--fg)}
+.dial.off{opacity:.45;cursor:default}
+.dial-btns{display:flex;align-items:center;gap:14px}
+.dial-btns .btn{min-width:48px;font-size:22px}
 .row{display:flex;gap:8px}
 .row input{flex:1;min-width:0}
 .savebar{position:sticky;bottom:14px;z-index:3}

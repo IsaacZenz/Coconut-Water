@@ -64,7 +64,10 @@ function friendly(e) {
   if (/failed to fetch|networkerror|load failed/i.test(m)) return "Can't reach the server. Check your connection and try again.";
   return m || 'Something went wrong. Try again.';
 }
-const tier = n => n <= 4 ? 't-lo' : n <= 7 ? 't-mid' : 't-hi';
+const tier = n => { n = Math.floor(n); return n <= 4 ? 't-lo' : n <= 7 ? 't-mid' : 't-hi' };
+// Scores can be whole (7) or "unnecessarily specific" (5.79). Show decimals only when there are some.
+const fmtScore = n => Number.isInteger(n) ? String(n) : n.toFixed(2);
+const scoreWord = n => LABELS[Math.floor(n)] || '';
 const fmt = ts => new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: new Date(ts).getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
 function ago(ts) {
   const m = Math.floor((Date.now() - ts) / 60000);
@@ -89,7 +92,7 @@ function shrink(file, max = 1100) {
     im.onerror = () => { URL.revokeObjectURL(u); rej(new Error('load')) }; im.src = u;
   });
 }
-const fromRow = r => ({ id: r.id, uid: r.user_id, name: r.name, cat: r.category, score: r.score, notes: r.notes || '', photoPath: r.photo_path || null, photoUrl: null, created: Date.parse(r.created_at), updated: Date.parse(r.updated_at) });
+const fromRow = r => ({ id: r.id, uid: r.user_id, name: r.name, cat: r.category, score: Number(r.score), notes: r.notes || '', photoPath: r.photo_path || null, photoUrl: null, created: Date.parse(r.created_at), updated: Date.parse(r.updated_at) });
 
 /* ---------- local cache (instant first paint, read-only offline) ---------- */
 const ckey = () => 'ra-cache-v1-' + currentUid;
@@ -320,7 +323,7 @@ function visible() {
   const s = { new: (a, b) => b.created - a.created, high: (a, b) => b.score - a.score || b.created - a.created, low: (a, b) => a.score - b.score || b.created - a.created, name: (a, b) => a.name.localeCompare(b.name) }[sort];
   return l.sort(s);
 }
-const EMPTY_MINE = 'Tap the button below to snap a product, name it, give it a score from 1 to 10, and write your review.';
+const EMPTY_MINE = 'Tap the button below to snap a product, name it, give it a score from 1 to 10 (or 5.79 if you’re feeling specific), and write your review.';
 function render() {
   if (!currentUid) return;
   const pending = fr.list.filter(x => x.incoming).length;
@@ -367,7 +370,7 @@ function renderList() {
   $('#list').innerHTML = l.map(it => `<li><button class="card frame" type="button" data-open="${esc(it.id)}">
     <span class="thumb">${it.photoUrl ? `<img src="${esc(it.photoUrl)}" alt="" loading="lazy" decoding="async">` : pixel(STAR)}</span>
     <span style="min-width:0"><h3>${hl(it.name, n)}</h3><div class="meta">${esc(it.cat)} · ${fmt(it.created)}</div></span>
-    <span class="score ${tier(it.score)}">${it.score}<small>/10</small></span></button></li>`).join('');
+    <span class="score ${tier(it.score)}">${fmtScore(it.score)}<small>/10</small></span></button></li>`).join('');
 }
 
 /* ---------- feed: screen ---------- */
@@ -376,7 +379,7 @@ function feedCard(it) {
   return `<li><button class="card frame${feed.fresh.has(it.id) ? ' fresh' : ''}" type="button" data-open="${esc(it.id)}">
     <span class="thumb">${it.photoUrl ? `<img src="${esc(it.photoUrl)}" alt="" loading="lazy" decoding="async">` : pixel(STAR)}</span>
     <span style="min-width:0"><span class="by${me ? ' me' : ''}">${esc(whoName(it.uid))}</span><h3>${esc(it.name)}</h3><div class="meta">${esc(it.cat)} · ${ago(it.created)}</div></span>
-    <span class="score ${tier(it.score)}">${it.score}<small>/10</small></span></button></li>`;
+    <span class="score ${tier(it.score)}">${fmtScore(it.score)}<small>/10</small></span></button></li>`;
 }
 function renderFeed() {
   let h;
@@ -452,8 +455,8 @@ function openDetail(id) {
   showSheet(`<div class="sheet-in">
     <div class="sheet-bar frame"><button class="iconbtn" data-act="close" type="button" aria-label="Back">${ic('x')}</button><h2>${esc(it.cat)}</h2><span></span></div>
     ${it.photoUrl ? `<div class="pframe">${corners}<img class="d-photo" src="${esc(it.photoUrl)}" alt="Photo of ${esc(it.name)}"></div>` : ''}
-    <div class="d-head frame"><h2>${esc(it.name)}</h2><div class="score ${tier(it.score)}">${it.score}<small>/10</small></div></div>
-    <div class="meta" style="margin:0 4px">${LABELS[it.score]} · ${by ? `rated by ${esc(by)}` : 'rated'} ${fmt(it.created)}${it.updated - it.created > 60000 ? ' · edited ' + fmt(it.updated) : ''}</div>
+    <div class="d-head frame"><h2>${esc(it.name)}</h2><div class="score ${tier(it.score)}">${fmtScore(it.score)}<small>/10</small></div></div>
+    <div class="meta" style="margin:0 4px">${scoreWord(it.score)} · ${by ? `rated by ${esc(by)}` : 'rated'} ${fmt(it.created)}${it.updated - it.created > 60000 ? ' · edited ' + fmt(it.updated) : ''}</div>
     ${it.notes ? `<div class="notes frame">${esc(it.notes)}</div>` : '<div class="meta" style="margin:0 4px">No review written.</div>'}
     ${!mine ? '' : '<div class="actions" id="dActions"><button class="btn violet" data-act="edit" type="button">Edit</button><button class="btn danger" data-act="askdel" type="button">Delete</button></div>'}
   </div>`);
@@ -473,8 +476,9 @@ function openAccount() {
 
 /* ---------- form ---------- */
 function openForm(it) {
-  draft = it ? { ...it, isNew: false, blob: null, previewUrl: null }
-    : { id: newId(), name: '', cat: lastCat && cats.includes(lastCat) ? lastCat : cats[0], score: 0, notes: '', photoPath: null, photoUrl: null, blob: null, previewUrl: null, isNew: true };
+  // draft.score is the whole number (1-10) from the buttons; draft.dec (1-99) is the dial, used only when draft.precise is on.
+  if (it) { const whole = Math.floor(it.score), dec = Math.round((it.score - whole) * 100); draft = { ...it, score: whole, dec: dec || 50, precise: dec > 0, isNew: false, blob: null, previewUrl: null } }
+  else draft = { id: newId(), name: '', cat: lastCat && cats.includes(lastCat) ? lastCat : cats[0], score: 0, dec: 50, precise: false, notes: '', photoPath: null, photoUrl: null, blob: null, previewUrl: null, isNew: true };
   showSheet(`<div class="sheet-in">
     <div class="sheet-bar frame"><button class="iconbtn" data-act="cancel" type="button" aria-label="Cancel">${ic('x')}</button><h2>${draft.isNew ? 'Rate something' : 'Edit rating'}</h2><span></span></div>
     <div class="pframe">${corners}<div class="photo" id="photoBox"></div></div>
@@ -484,11 +488,14 @@ function openForm(it) {
     <div class="block frame"><label for="name">Product name</label><input type="text" id="name" maxlength="120" autocomplete="off" placeholder="e.g. Vita Coco Pure" value="${esc(draft.name)}"></div>
     <div class="block frame"><div class="lbl">Category</div><div id="catChips" class="chips wrap" role="radiogroup" aria-label="Category"></div>
       <div class="row" id="newCatRow" hidden><input type="text" id="newCat" maxlength="40" placeholder="New category name" autocomplete="off" aria-label="New category name"><button class="btn" data-act="addcat" type="button">Add</button></div></div>
-    <div class="block frame"><div class="lbl"><span>Rate it</span><span id="rlabel"></span></div><div id="rate" class="rate" role="radiogroup" aria-label="Rating from 1 to 10"></div></div>
+    <div class="block frame"><div class="lbl"><span>Rate it</span><span id="rlabel"></span></div><div id="rate" class="rate" role="radiogroup" aria-label="Rating from 1 to 10"></div>
+      <label class="check"><input type="checkbox" id="precise"${draft.precise ? ' checked' : ''}><span class="box" aria-hidden="true"></span><span>Be Unnecessarily Specific</span></label>
+      <div id="dialWrap" class="dial-wrap"${draft.precise ? '' : ' hidden'}>${dialHTML()}</div></div>
     <div class="block frame"><label for="notes"><span>Add a note</span><span class="opt">(optional)</span></label><textarea id="notes" rows="5" maxlength="5000" placeholder="What did you think? Taste, quality, vibes…">${esc(draft.notes)}</textarea></div>
     <div class="savebar"><button class="save" id="save" data-act="save" type="button">${pixel(STAR)}<span id="saveLbl">Save</span>${pixel(STAR)}</button></div>
   </div>`);
-  paintPhoto(); paintCats(); paintRate(); validate();
+  paintPhoto(); paintCats(); paintRate(); validate(); initDial();
+  $('#precise').addEventListener('change', e => { draft.precise = e.target.checked; $('#dialWrap').hidden = !draft.precise; paintRate() });
   $('#name').addEventListener('input', e => { draft.name = e.target.value; validate() });
   $('#notes').addEventListener('input', e => { draft.notes = e.target.value });
   $('#newCat').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addCat() } });
@@ -510,7 +517,54 @@ function paintCats() {
 }
 function paintRate() {
   $('#rate').innerHTML = Array.from({ length: 10 }, (_, i) => `<button type="button" role="radio" aria-checked="${draft.score === i + 1}" aria-label="${i + 1}, ${LABELS[i + 1]}" data-score="${i + 1}">${i + 1}</button>`).join('');
-  $('#rlabel').textContent = draft.score ? `${draft.score}/10 · ${LABELS[draft.score]}` : 'Tap a number';
+  paintScoreLabel(); paintDial();
+}
+const draftScore = d => d.precise && d.score && d.score < 10 ? d.score + d.dec / 100 : d.score;
+function paintScoreLabel() { const n = draftScore(draft); $('#rlabel').textContent = n ? `${fmtScore(n)}/10 · ${scoreWord(n)}` : 'Tap a number' }
+
+/* ---------- "Be Unnecessarily Specific" dial: spin to pick .01-.99 ---------- */
+const DIAL_N = 99, DIAL_R = 80; // 99 stops around one full turn; .01 at the top, going clockwise
+const dialAngle = v => (v - 1) / DIAL_N * 360;
+function dialHTML() {
+  let ticks = '';
+  for (let v = 1; v <= DIAL_N; v++) {
+    const a = dialAngle(v) * Math.PI / 180, big = v % 10 === 0 || v === 1, r1 = big ? DIAL_R - 14 : DIAL_R - 8;
+    ticks += `<line x1="${(100 + Math.sin(a) * r1).toFixed(1)}" y1="${(100 - Math.cos(a) * r1).toFixed(1)}" x2="${(100 + Math.sin(a) * DIAL_R).toFixed(1)}" y2="${(100 - Math.cos(a) * DIAL_R).toFixed(1)}" class="${big ? 'tk big' : 'tk'}"/>`;
+  }
+  return `<div class="dial" id="dial" role="slider" tabindex="0" aria-label="Decimal places" aria-valuemin="1" aria-valuemax="99">
+    <svg viewBox="0 0 200 200" aria-hidden="true"><circle cx="100" cy="100" r="${DIAL_R + 10}" class="ring"/>${ticks}
+      <g id="dialHand"><line x1="100" y1="100" x2="100" y2="${100 - DIAL_R + 18}" class="hand"/><circle cx="100" cy="${100 - DIAL_R + 18}" r="9" class="knob"/></g>
+      <circle cx="100" cy="100" r="50" class="hub"/></svg>
+    <div class="dial-val" id="dialVal"></div></div>
+    <div class="dial-btns"><button class="btn" type="button" data-act="dialdown" aria-label="Down 0.01">−</button><span class="meta" id="dialHint">Spin the dial</span><button class="btn" type="button" data-act="dialup" aria-label="Up 0.01">+</button></div>`;
+}
+function setDial(v) { draft.dec = ((v - 1 + DIAL_N * 10) % DIAL_N) + 1; paintDial(); paintScoreLabel() }
+function paintDial() {
+  const d = $('#dial'); if (!d || !draft) return;
+  const maxed = draft.score === 10; // 10 is the top of the scale, so no decimals past it
+  d.classList.toggle('off', maxed); d.setAttribute('aria-disabled', maxed);
+  d.setAttribute('aria-valuenow', draft.dec); d.setAttribute('aria-valuetext', '.' + String(draft.dec).padStart(2, '0'));
+  $('#dialHand').setAttribute('transform', `rotate(${dialAngle(draft.dec)} 100 100)`);
+  $('#dialVal').innerHTML = `<span><b>${maxed ? '10' : draft.score || '?'}</b>${maxed ? '' : '.' + String(draft.dec).padStart(2, '0')}</span>`;
+  $('#dialHint').textContent = maxed ? '10 is already perfect' : draft.score ? 'Spin the dial' : 'Tap a number, then spin';
+}
+function initDial() {
+  const d = $('#dial'); if (!d) return; let dragging = false;
+  const pick = e => {
+    const r = d.getBoundingClientRect(), x = e.clientX - (r.left + r.width / 2), y = e.clientY - (r.top + r.height / 2);
+    if (draft.score === 10) return;
+    const deg = (Math.atan2(x, -y) * 180 / Math.PI + 360) % 360;
+    const v = Math.round(deg / 360 * DIAL_N) % DIAL_N + 1;
+    if (v !== draft.dec) setDial(v);
+  };
+  d.addEventListener('pointerdown', e => { dragging = true; d.setPointerCapture(e.pointerId); pick(e) });
+  d.addEventListener('pointermove', e => { if (dragging) pick(e) });
+  for (const t of ['pointerup', 'pointercancel']) d.addEventListener(t, () => { dragging = false });
+  d.addEventListener('keydown', e => {
+    if (draft.score === 10) return;
+    const step = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10 }[e.key];
+    if (step) { e.preventDefault(); setDial(draft.dec + step) }
+  });
 }
 function validate() { const b = $('#save'); if (!b || !draft) return; b.disabled = saving || !(draft.name.trim() && draft.score && draft.cat) }
 async function addCat() {
@@ -532,7 +586,7 @@ async function save() {
       const up = await sb.storage.from(BUCKET).upload(path, d.blob, { upsert: true, contentType: 'image/jpeg', cacheControl: '3600' });
       if (up.error) throw up.error; photoPath = path;
     }
-    const row = { name: d.name.trim(), category: d.cat, score: d.score, notes: d.notes.trim(), photo_path: photoPath };
+    const row = { name: d.name.trim(), category: d.cat, score: draftScore(d), notes: d.notes.trim(), photo_path: photoPath };
     const res = d.isNew ? await sb.from('ratings').insert({ id: d.id, ...row }).select().single()
       : await sb.from('ratings').update(row).eq('id', d.id).select().single();
     if (res.error) throw res.error;
@@ -676,6 +730,8 @@ document.addEventListener('click', async e => {
     case 'library': return $('#fLib').click();
     case 'newcat': { $('#newCatRow').hidden = false; return $('#newCat').focus() }
     case 'addcat': return addCat();
+    case 'dialup': if (draft && draft.score !== 10) setDial(draft.dec + 1); return;
+    case 'dialdown': if (draft && draft.score !== 10) setDial(draft.dec - 1); return;
     case 'edit': { const it = items.find(i => i.id === openId) || feed.list.find(i => i.id === openId && i.uid === currentUid); return it && openForm(it) }
     case 'askdel': $('#dActions').innerHTML = '<span class="meta" style="flex-basis:100%">Delete this rating for good?</span><button class="btn" data-act="candel" type="button">Keep it</button><button class="btn danger" data-act="del" type="button">Delete</button>'; return;
     case 'candel': $('#dActions').innerHTML = '<button class="btn violet" data-act="edit" type="button">Edit</button><button class="btn danger" data-act="askdel" type="button">Delete</button>'; return;
